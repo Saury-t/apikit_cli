@@ -121,3 +121,33 @@ jobs:
               --title "Apikit CLI $tag" \
               --notes "macOS arm64 and x64 standalone executables built from @saury_t/apikit@${APKIT_INPUT_VERSION:-3.6.4}."
           fi
+
+  verify-install:
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    env:
+      APKIT_INPUT_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Install and uninstall published macOS build
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOME="$(mktemp -d "${TMPDIR:-/tmp}/apikit-home.XXXXXXXX")"
+          trap 'rm -rf -- "$HOME"' EXIT
+          curl -fsSL 'https://raw.githubusercontent.com/Saury-t/apikit_cli/main/install-macos.sh' -o "$RUNNER_TEMP/install-macos.sh"
+          curl -fsSL 'https://raw.githubusercontent.com/Saury-t/apikit_cli/main/uninstall-macos.sh' -o "$RUNNER_TEMP/uninstall-macos.sh"
+          bash "$RUNNER_TEMP/install-macos.sh"
+          test -x "$HOME/.local/bin/apikit"
+          test "$("$HOME/.local/bin/apikit" -V)" = "${APKIT_INPUT_VERSION:-3.6.4}"
+          "$HOME/.local/bin/apikit" -h >/dev/null
+          bash "$RUNNER_TEMP/uninstall-macos.sh"
+          test ! -e "$HOME/.local/bin/apikit"
+          test ! -e "$HOME/.local/share/apikit-cli/apikit"
+          if grep -Fq '# apikit-cli' "$HOME/.zshrc" "$HOME/.bash_profile"; then
+            echo '安装脚本写入的 PATH 配置未清理。' >&2
+            exit 1
+          fi
