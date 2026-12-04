@@ -66,8 +66,14 @@ jobs:
         run: |
           (Get-FileHash -LiteralPath .build/apikit-win-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant() |
             Set-Content -LiteralPath .build/apikit-win-x64.exe.sha256 -Encoding ascii -NoNewline
-          gh release create "v$env:APKIT_VERSION" .build/apikit-win-x64.exe .build/apikit-win-x64.exe.sha256 `
-            --title "Apikit CLI v$env:APKIT_VERSION" `
-            --notes "Windows x64 standalone executable built from @saury_t/apikit@$env:APKIT_VERSION."
+          $tag = "v$env:APKIT_VERSION"
+          gh release view $tag > $null 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag .build/apikit-win-x64.exe .build/apikit-win-x64.exe.sha256 --clobber
+          } else {
+            gh release create $tag .build/apikit-win-x64.exe .build/apikit-win-x64.exe.sha256 `
+              --title "Apikit CLI $tag" `
+              --notes "Windows x64 standalone executable built from @saury_t/apikit@$env:APKIT_VERSION."
+          }
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publish failed' }
 
