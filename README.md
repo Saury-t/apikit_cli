@@ -1,7 +1,5 @@
 # Eolink Apikit CLI Windows 安装
 
-源码保存在私有 Gitee 仓库。此仓库只提供 Windows 安装脚本和 GitHub Release 可执行文件。
-
 在 PowerShell 中运行：
 
 ```powershell
