@@ -1,0 +1,68 @@
+name: Build and publish Windows exe
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/prepare-sea.mjs
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published npm package version
+        required: true
+        default: '3.6.4'
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Install published CLI
+        shell: pwsh
+        run: |
+          $version = '${{ inputs.version }}'
+          if (-not $version) { $version = '3.6.4' }
+          "APKIT_VERSION=$version" >> $env:GITHUB_ENV
+          npm install --prefix .build --no-audit --no-fund "@saury_t/apikit@$version"
+          if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
+      - name: Build single executable
+        shell: pwsh
+        run: |
+          node scripts/prepare-sea.mjs .build/node_modules/@saury_t/apikit .build
+          if ($LASTEXITCODE -ne 0) { throw 'SEA preparation failed' }
+          node --build-sea .build/sea-config.json
+          if ($LASTEXITCODE -ne 0) { throw 'SEA build failed' }
+      - name: Smoke test without installed npm package
+        shell: pwsh
+        run: |
+          $standalone = Join-Path $env:RUNNER_TEMP 'apikit-win-x64.exe'
+          Copy-Item -LiteralPath .build/apikit-win-x64.exe -Destination $standalone
+          & $standalone -h | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'apikit -h failed' }
+          $actualVersion = (& $standalone -V).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actualVersion -ne $env:APKIT_VERSION) { throw "Version check failed: $actualVersion" }
+          & $standalone config -h | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'apikit config -h failed' }
+          & $standalone api -h | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'apikit api -h failed' }
+          & $standalone test -h | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'apikit test -h failed' }
+      - name: Publish Release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (Get-FileHash -LiteralPath .build/apikit-win-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant() |
+            Set-Content -LiteralPath .build/apikit-win-x64.exe.sha256 -Encoding ascii -NoNewline
+          gh release create "v$env:APKIT_VERSION" .build/apikit-win-x64.exe .build/apikit-win-x64.exe.sha256 `
+            --title "Apikit CLI v$env:APKIT_VERSION" `
+            --notes "Windows x64 standalone executable built from @saury_t/apikit@$env:APKIT_VERSION."
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publish failed' }
+
