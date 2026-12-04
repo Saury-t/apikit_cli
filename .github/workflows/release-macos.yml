@@ -1,0 +1,123 @@
+name: Build and publish macOS executables
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release-macos.yml
+      - scripts/prepare-sea.mjs
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published npm package version
+        required: true
+        default: '3.6.4'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            machine_arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+            machine_arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      APKIT_INPUT_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Check runner and download build script
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = '${{ matrix.machine_arch }}'
+          mkdir -p scripts
+          curl -fsSL 'https://raw.githubusercontent.com/Saury-t/apikit_cli/main/scripts/prepare-sea.mjs' -o scripts/prepare-sea.mjs
+      - name: Install and test published npm package on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${APKIT_INPUT_VERSION:-3.6.4}"
+          echo "APKIT_VERSION=$version" >> "$GITHUB_ENV"
+          npm install --prefix .build --no-audit --no-fund "@saury_t/apikit@$version"
+          package_bin='.build/node_modules/@saury_t/apikit/bin/apikit.js'
+          node "$package_bin" -h >/dev/null
+          test "$(node "$package_bin" -V)" = "$version"
+          node "$package_bin" api -h >/dev/null
+          node "$package_bin" test -h >/dev/null
+          export HOME="$RUNNER_TEMP/apikit-npm-home"
+          mkdir -p "$HOME"
+          node "$package_bin" config set baseUrl https://example.invalid >/dev/null
+          node "$package_bin" config get baseUrl | grep -Fq 'https://example.invalid'
+      - name: Build, sign and test standalone executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="apikit-macos-${{ matrix.arch }}"
+          node scripts/prepare-sea.mjs .build/node_modules/@saury_t/apikit .build "$asset"
+          node --build-sea .build/sea-config.json
+          mkdir -p .build/package
+          cp ".build/$asset" .build/package/apikit
+          chmod 755 .build/package/apikit
+          codesign --sign - --force .build/package/apikit
+          codesign --verify .build/package/apikit
+          test "$(lipo -archs .build/package/apikit)" = '${{ matrix.machine_arch }}'
+          cp .build/package/apikit "$RUNNER_TEMP/apikit"
+          export HOME="$RUNNER_TEMP/apikit-sea-home"
+          mkdir -p "$HOME"
+          "$RUNNER_TEMP/apikit" -h >/dev/null
+          test "$("$RUNNER_TEMP/apikit" -V)" = "$APKIT_VERSION"
+          "$RUNNER_TEMP/apikit" api -h >/dev/null
+          "$RUNNER_TEMP/apikit" test -h >/dev/null
+          "$RUNNER_TEMP/apikit" config set baseUrl https://example.invalid >/dev/null
+          "$RUNNER_TEMP/apikit" config get baseUrl | grep -Fq 'https://example.invalid'
+          mkdir -p .build/release-assets
+          archive=".build/release-assets/$asset.tar.gz"
+          tar -czf "$archive" -C .build/package apikit
+          shasum -a 256 "$archive" | awk '{print $1}' > "$archive.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-release-assets
+          path: .build/release-assets/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build-macos
+    runs-on: ubuntu-latest
+    env:
+      APKIT_INPUT_VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Saury-t/apikit_cli
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*-release-assets
+          merge-multiple: true
+          path: release-assets
+      - name: Verify and publish both macOS archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          for archive in release-assets/*.tar.gz; do
+            expected="$(cat "$archive.sha256")"
+            actual="$(sha256sum "$archive" | awk '{print $1}')"
+            test "$actual" = "$expected"
+          done
+          tag="v${APKIT_INPUT_VERSION:-3.6.4}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber
+          else
+            gh release create "$tag" release-assets/* \
+              --title "Apikit CLI $tag" \
+              --notes "macOS arm64 and x64 standalone executables built from @saury_t/apikit@${APKIT_INPUT_VERSION:-3.6.4}."
+          fi
